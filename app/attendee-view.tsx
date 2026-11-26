@@ -137,7 +137,7 @@ export default function AttendeeView() {
   useEffect(() => {
     if (!name) return;
     void refreshSession();
-    const id = setInterval(refreshSession, 8000);
+    const id = setInterval(refreshSession, 15000);
     return () => clearInterval(id);
   }, [name, refreshSession]);
 
@@ -147,7 +147,7 @@ export default function AttendeeView() {
       return;
     }
     void refreshMyCheckIn(session.id);
-    const id = setInterval(() => refreshMyCheckIn(session.id), 8000);
+    const id = setInterval(() => refreshMyCheckIn(session.id), 15000);
     return () => clearInterval(id);
   }, [session?.id, name, refreshMyCheckIn]);
 
