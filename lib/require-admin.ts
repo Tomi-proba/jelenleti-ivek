@@ -1,20 +1,12 @@
-import { cookies } from "next/headers";
+import { auth } from "@/auth";
 
-const COOKIE_NAME = "admin_token";
-
-export async function isAdminRequest(): Promise<boolean> {
-  const expected = process.env.ADMIN_PASSWORD;
-  if (!expected) return false;
-  const jar = await cookies();
-  return jar.get(COOKIE_NAME)?.value === expected;
-}
-
-export async function requireAdminApi() {
-  const ok = await isAdminRequest();
-  if (!ok) {
-    return { error: Response.json({ error: "unauthorized" }, { status: 401 }) };
+export async function requireAdminSession() {
+  const session = await auth();
+  if (!session?.user) {
+    return { session: null, error: Response.json({ error: "unauthorized" }, { status: 401 }) };
   }
-  return { error: null };
+  if (!session.user.isAdmin) {
+    return { session: null, error: Response.json({ error: "forbidden" }, { status: 403 }) };
+  }
+  return { session, error: null };
 }
-
-export { COOKIE_NAME };

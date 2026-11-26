@@ -9,14 +9,15 @@ datasource db {
 }
 
 model Session {
-  id              String    @id @default(cuid())
-  title           String
-  intervalMinutes Int       @default(20)
-  totalRounds     Int       @default(6)
-  active          Boolean   @default(false)
-  startedAt       DateTime?
-  createdAt       DateTime  @default(now())
-  checkIns        CheckIn[]
+  id                String    @id @default(cuid())
+  title             String
+  intervalMinutes   Int       @default(20)
+  totalRounds       Int       @default(6)
+  active            Boolean   @default(false)
+  startedAt         DateTime?
+  lastNotifiedRound Int       @default(0)
+  createdAt         DateTime  @default(now())
+  checkIns          CheckIn[]
 }
 
 model CheckIn {
@@ -27,7 +28,18 @@ model CheckIn {
   name      String
   email     String?
   rounds    Json     @default("{}")
+  createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([sessionId, userId])
+}
+
+model PushSubscription {
+  id            String   @id @default(cuid())
+  participantId String
+  name          String
+  endpoint      String   @unique
+  p256dh        String
+  auth          String
+  createdAt     DateTime @default(now())
 }

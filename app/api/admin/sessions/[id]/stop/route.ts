@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { requireAdminApi } from "@/lib/require-admin";
+import { requireAdminSession } from "@/lib/require-admin";
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const { error } = await requireAdminApi();
+  const { error } = await requireAdminSession();
   if (error) return error;
 
   const { id } = await params;

@@ -1,9 +1,9 @@
 import * as XLSX from "xlsx";
 import { prisma } from "@/lib/prisma";
-import { requireAdminApi } from "@/lib/require-admin";
+import { requireAdminSession } from "@/lib/require-admin";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const { error } = await requireAdminApi();
+  const { error } = await requireAdminSession();
   if (error) return error;
 
   const { id } = await params;
@@ -13,21 +13,26 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   }
   const checkIns = await prisma.checkIn.findMany({ where: { sessionId: id }, orderBy: { name: "asc" } });
 
-  const header = ["Név", "E-mail"];
+  const header = ["Név", "E-mail", "Belépés időpontja"];
   for (let r = 1; r <= target.totalRounds; r++) header.push(`${r}. kör`);
-  header.push("Megjelent körök", "Arány (%)");
+  header.push("Megjelent körök", "Arány (%)", "Becsült jelenléti idő (perc)");
 
   const rows = checkIns.map((c) => {
     const rounds = (c.rounds as Record<string, string>) ?? {};
     let answered = 0;
-    const row: (string | number)[] = [c.name, c.email ?? ""];
+    const row: (string | number)[] = [
+      c.name,
+      c.email ?? "",
+      new Date(c.createdAt).toLocaleString("hu-HU"),
+    ];
     for (let r = 1; r <= target.totalRounds; r++) {
       const t = rounds[String(r)];
       if (t) answered++;
       row.push(t ? new Date(t).toLocaleTimeString("hu-HU", { hour: "2-digit", minute: "2-digit" }) : "");
     }
     const pct = target.totalRounds > 0 ? Math.round((answered / target.totalRounds) * 100) : 0;
-    row.push(answered, pct);
+    const estimatedMinutes = answered * target.intervalMinutes;
+    row.push(answered, pct, estimatedMinutes);
     return row;
   });
 
@@ -39,7 +44,15 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     ...rows,
   ];
   const ws = XLSX.utils.aoa_to_sheet(sheetData);
-  ws["!cols"] = [{ wch: 24 }, { wch: 26 }, ...Array(target.totalRounds).fill({ wch: 10 }), { wch: 16 }, { wch: 10 }];
+  ws["!cols"] = [
+    { wch: 24 },
+    { wch: 26 },
+    { wch: 20 },
+    ...Array(target.totalRounds).fill({ wch: 10 }),
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 14 },
+  ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Jelenlét");
   const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;

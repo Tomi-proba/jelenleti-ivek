@@ -27,23 +27,39 @@ function computeRoundInfo(session: ActiveSession | null): RoundInfo {
   return { state: "active", round: rawRound, msLeft };
 }
 
-function getOrCreateParticipantId(): string {
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = atob(base64);
+  return Uint8Array.from([...rawData].map((c) => c.charCodeAt(0)));
+}
+
+async function subscribeToPush(name: string): Promise<boolean> {
   try {
-    const existing = localStorage.getItem("jiv_participant_id");
-    if (existing) return existing;
-    const created = crypto.randomUUID().replace(/-/g, "");
-    localStorage.setItem("jiv_participant_id", created);
-    return created;
+    const vapidKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+    if (!vapidKey || !("serviceWorker" in navigator) || !("PushManager" in window)) return false;
+    const registration = await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidKey) as BufferSource,
+      });
+    }
+    await fetch("/api/push/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, subscription: subscription.toJSON() }),
+    });
+    return true;
   } catch {
-    // localStorage unavailable (private mode stb.) — generálunk egyet a memóriában a session idejére.
-    return crypto.randomUUID().replace(/-/g, "");
+    return false;
   }
 }
 
-export default function AttendeeView() {
-  const [participantId, setParticipantId] = useState<string | null>(null);
-  const [name, setName] = useState("");
-  const [nameInput, setNameInput] = useState("");
+export default function AttendeeView({ name }: { name: string }) {
+  const [notifStep, setNotifStep] = useState<"checking" | "ask" | "done">("checking");
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
   const [rounds, setRounds] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
@@ -51,13 +67,29 @@ export default function AttendeeView() {
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
-    setParticipantId(getOrCreateParticipantId());
-    try {
-      setName(localStorage.getItem("jiv_name") ?? "");
-    } catch {
-      // nincs tárolt név, a felugró névmezővel kérjük el
+    if (typeof Notification === "undefined") {
+      setNotifStep("done");
+      return;
     }
-  }, []);
+    if (Notification.permission === "granted") {
+      void subscribeToPush(name).then(() => setNotifStep("done"));
+    } else if (Notification.permission === "denied") {
+      setNotifStep("done");
+    } else {
+      setNotifStep("ask");
+    }
+  }, [name]);
+
+  async function enableNotifications() {
+    try {
+      const result = await Notification.requestPermission();
+      if (result === "granted") {
+        await subscribeToPush(name);
+      }
+    } finally {
+      setNotifStep("done");
+    }
+  }
 
   const refreshSession = useCallback(async () => {
     const res = await fetch("/api/session/active");
@@ -67,18 +99,12 @@ export default function AttendeeView() {
     setLoaded(true);
   }, []);
 
-  const refreshMyCheckIn = useCallback(
-    async (sessionId: string) => {
-      if (!participantId) return;
-      const res = await fetch(`/api/checkin?sessionId=${encodeURIComponent(sessionId)}`, {
-        headers: { "x-participant-id": participantId },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      setRounds((data.checkIn?.rounds as Record<string, string>) ?? {});
-    },
-    [participantId]
-  );
+  const refreshMyCheckIn = useCallback(async (sessionId: string) => {
+    const res = await fetch(`/api/checkin?sessionId=${encodeURIComponent(sessionId)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    setRounds((data.checkIn?.rounds as Record<string, string>) ?? {});
+  }, []);
 
   useEffect(() => {
     void refreshSession();
@@ -87,14 +113,14 @@ export default function AttendeeView() {
   }, [refreshSession]);
 
   useEffect(() => {
-    if (!activeSession || !name) {
+    if (!activeSession) {
       setRounds({});
       return;
     }
     void refreshMyCheckIn(activeSession.id);
     const id = setInterval(() => refreshMyCheckIn(activeSession.id), 10000);
     return () => clearInterval(id);
-  }, [activeSession?.id, name, refreshMyCheckIn]);
+  }, [activeSession?.id, refreshMyCheckIn]);
 
   const [, forceTick] = useState(0);
   useEffect(() => {
@@ -108,42 +134,27 @@ export default function AttendeeView() {
     return () => clearTimeout(id);
   }, [toast]);
 
-  if (!loaded || !participantId) {
+  if (notifStep === "checking" || !loaded) {
     return <main className="flex min-h-screen items-center justify-center text-slate-500">Betöltés…</main>;
   }
 
-  function saveName() {
-    const trimmed = nameInput.trim();
-    if (!trimmed) return;
-    try {
-      localStorage.setItem("jiv_name", trimmed);
-    } catch {
-      // nincs localStorage — a név csak ennek a böngészőlapnak a bezárásáig marad meg
-    }
-    setName(trimmed);
-  }
-
-  if (!name) {
+  if (notifStep === "ask") {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
         <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-          <h1 className="text-lg font-extrabold text-cyan-800">Élő Jelenléti Ív</h1>
-          <p className="mt-2 text-sm text-slate-500">Add meg a neved — ez jelenik majd meg a jelenléti íven.</p>
-          <input
-            value={nameInput}
-            onChange={(e) => setNameInput(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && saveName()}
-            placeholder="Kovács Anna"
-            className="mt-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
-            autoFocus
-          />
+          <div className="text-4xl">🔔</div>
+          <h1 className="mt-2 text-lg font-extrabold text-slate-900">Engedélyezd az értesítéseket</h1>
+          <p className="mt-2 text-sm text-slate-500">
+            Erre azért van szükség, hogy a jelenlét-ellenőrzés felugorjon akkor is, ha épp a Teamsben vagy másik
+            ablakban vagy — nem kell visszaváltanod erre a fülre. Ezt a böngésző mindig egyszer megkérdezi, ez minden
+            weboldalnál így működik.
+          </p>
           <button
             type="button"
-            onClick={saveName}
-            disabled={!nameInput.trim()}
-            className="mt-4 w-full rounded-lg bg-cyan-700 px-4 py-3 text-base font-bold text-white hover:bg-cyan-800 disabled:opacity-50"
+            onClick={() => void enableNotifications()}
+            className="mt-6 w-full rounded-lg bg-cyan-700 px-4 py-3 text-base font-bold text-white hover:bg-cyan-800"
           >
-            Mehet
+            Engedélyezem az értesítéseket
           </button>
         </div>
       </main>
@@ -153,13 +164,13 @@ export default function AttendeeView() {
   const info = computeRoundInfo(activeSession);
 
   async function checkIn(round: number) {
-    if (!activeSession || !participantId || submitting) return;
+    if (!activeSession || submitting) return;
     setSubmitting(true);
     try {
       const res = await fetch("/api/checkin", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-participant-id": participantId },
-        body: JSON.stringify({ sessionId: activeSession.id, round, name }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: activeSession.id, round }),
       });
       if (res.ok) {
         const data = await res.json();
