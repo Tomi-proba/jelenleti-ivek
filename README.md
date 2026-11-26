@@ -1,49 +1,28 @@
 # Élő Jelenléti Ív
 
 Önálló webalkalmazás (nem Claude Artifact) automatikus, időzített jelenlét-ellenőrzéshez
-Teams-webináriumokhoz, előadásokhoz. A résztvevők Microsoft-fiókkal (céges/iskolai **vagy**
-személyes fiókkal is) jelentkeznek be, utána a megadott időközönként felugrik egy "Itt vagyok ✓"
-értesítés — akkor is, ha épp a Teamsben vagy másik ablakban vannak.
+Teams-webináriumokhoz, előadásokhoz. A résztvevők bejelentkezés nélkül, név+e-mail megadásával
+használják; a megadott (vagy véletlenszerű) időközönként felugrik egy "Itt vagyok ✓" értesítés —
+akkor is, ha épp a Teamsben vagy másik ablakban vannak. A hívás után a Teams saját, letölthető
+jelenléti listáját is be lehet tölteni, hogy a valódi belépés/kilépés időpont is bekerüljön az
+Excel exportba.
 
 ## Hogyan működik
 
-1. A résztvevők megnyitják a linket, bejelentkeznek a Microsoft-fiókjukkal, és engedélyezik az
+1. A résztvevők megnyitják a linket, beírják a nevüket és e-mail címüket, és engedélyezik az
    értesítéseket (egyszeri, böngésző által felkínált kérdés).
-2. Az admin (a `ADMIN_EMAILS`-ben felsorolt e-mail címmel bejelentkezve) beállítja a címet, az
-   időközt (pl. 20 perc) és a körök számát, majd elindítja a munkamenetet.
-3. A megadott időközönként minden bejelentkezett résztvevőnél felugrik egy értesítés "Itt vagyok
+2. Az admin (az `/admin` útvonalon, az `ADMIN_PASSWORD` jelszóval) beállítja a címet, a körök
+   számát, és az időközt — **fix** (pl. mindig 20 perc) vagy **véletlenszerű** (pl. 10–30 perc
+   közötti, kiszámíthatatlan) móddal —, majd elindítja a munkamenetet. A résztvevők **sosem
+   látják**, milyen gyakran jön az ellenőrzés.
+3. A kiszámolt időpontokban minden bejelentkezett résztvevőnél felugrik egy értesítés "Itt vagyok
    ✓" gombbal — ezt a Teams vagy bármilyen más app felett is meg lehet kattintani, nem kell
-   visszaváltani erre a fülre. Emellett magán az oldalon is megjelenik ugyanez felugró ablakként,
-   ha épp az van előtérben.
-4. Az admin élőben látja, ki jelentkezett melyik körben, és bármikor Excelbe exportálhatja (név,
-   e-mail, belépés időpontja, körönkénti jelzés, becsült jelenléti idő).
-
-## Azure AD app regisztráció (egyszeri beállítás)
-
-1. Nyisd meg: https://portal.azure.com → **Microsoft Entra ID** → **App registrations** → **New
-   registration**.
-2. Név: pl. `Élő Jelenléti Ív`. "Supported account types": válaszd a **"Accounts in any
-   organizational directory and personal Microsoft accounts"** opciót — ez engedi be a céges,
-   iskolai ÉS a személyes Microsoft-fiókokat is, hogy a cégen kívüli résztvevők is be tudjanak
-   lépni. "Redirect URI": típus **Web**, érték:
-   `https://<a-domained-ahova-deployolod>/api/auth/callback/microsoft-entra-id` (helyi teszthez
-   `http://localhost:3000/api/auth/callback/microsoft-entra-id` is hozzávehető egy második
-   redirect URI-ként).
-3. Regisztráció után az **Overview** lapon másold ki az **Application (client) ID**-t.
-4. **Certificates & secrets** → **New client secret** → add neki egy nevet, válassz lejárati
-   időt → másold ki azonnal a **Value** mezőt (ez csak egyszer látható).
-5. Nincs szükség extra API-engedélyre (Graph, Teams stb.) — az alap `openid`, `profile`, `email`
-   elég, ezt a bejelentkezés automatikusan kéri.
-
-Ezekből áll össze a `.env` két Azure-mezője:
-
-```
-AUTH_MICROSOFT_ENTRA_ID_ID="<Application (client) ID>"
-AUTH_MICROSOFT_ENTRA_ID_SECRET="<a client secret Value mezője>"
-```
-
-(A tenant/issuer URL-t nem kell megadni — az app mindig a közös `common` végpontot használja, ami
-mindenféle Microsoft-fiókot elfogad.)
+   visszaváltani erre a fülre. Emellett magán az oldalon is megjelenik ugyanez felugró ablakként.
+4. Az admin élőben látja, ki jelentkezett melyik körben.
+5. A hívás után: a Teams résztvevők paneljén (⋯ menü) van egy **"Jelenléti lista letöltése"**
+   gomb — az onnan kapott CSV-t fel lehet tölteni az admin felületen, ez automatikusan
+   összefésülődik a saját adatainkkal (ki melyik körben jelentkezett) egyetlen Excel exportba: név,
+   e-mail, valódi Teams-belépés/kilépés időpontja, körönkénti jelzés, becsült aktív idő.
 
 ## Böngésző-push értesítések (VAPID kulcsok)
 
@@ -91,25 +70,27 @@ npm run dev
 
 1. https://vercel.com → jelentkezz be → **Add New Project** → importáld a GitHub repót.
 2. A Vercel dashboardon, **Settings → Environment Variables** alatt állítsd be a
-   `.env.example`-ben felsorolt összes kulcsot (`DATABASE_URL`, `DIRECT_URL`, `AUTH_SECRET`, a két
-   Azure-kulcs, `ADMIN_EMAILS`, a három VAPID-kulcs).
-3. Deploy után menj vissza az Azure App registration **Redirect URI** beállításához, és írd át a
-   véglegesre: `https://<a-vercel-domained>/api/auth/callback/microsoft-entra-id`.
-4. Futtasd le a séma migrációt az éles adatbázison is: `DATABASE_URL="<éles url>"
+   `.env.example`-ben felsorolt összes kulcsot (`DATABASE_URL`, `DIRECT_URL`, `ADMIN_PASSWORD`, a
+   három VAPID-kulcs).
+3. Futtasd le a séma migrációt az éles adatbázison is: `DATABASE_URL="<éles url>"
    DIRECT_URL="<éles direct url>" npx prisma migrate deploy` (helyben, a repo mappájából).
 
 Ezután a kapott `https://<domain>` linket küldheted ki a webinárium Teams-chatjébe vagy
-meghívójába. Az `/admin` alatt, a saját Microsoft-fiókoddal (ha szerepel az `ADMIN_EMAILS`-ben)
-éred el a vezérlőpultot.
+meghívójába. Az `/admin` alatt, a beállított jelszóval éred el a vezérlőpultot.
 
 ## Ismert korlátok
 
+- Az app önmagában **nem ellenőrzi ténylegesen**, hogy valaki bent van-e a Teams-hívásban — csak
+  azt méri, ki kattintott a gombra, amikor kellett. Ezt egészíti ki (hívás utáni, kézi lépéssel) a
+  Teams saját jelenléti listájának importálása.
 - A háttérbeli felugró értesítéshez a résztvevőnek egyszer engedélyeznie kell az értesítéseket a
-  böngészőben — ha ezt elutasítja, csak akkor kap jelzést, ha ez a lap van előtérben (ugyanúgy
-  működik, mint korábban).
-- A jelenlét-ellenőrzés a szerveren mért időhöz van igazítva, nem a Teams-hívás tényleges
-  résztvevő-listájához — ez egy önálló, a Teamstől független nyilvántartás.
+  böngészőben — ha ezt elutasítja, csak akkor kap jelzést, ha ez a lap van előtérben.
+- Mivel nincs bejelentkezés, a nevek/e-mailek nincsenek hitelesítve a saját check-in adatoknál —
+  ezt hidalja át a Teams-CSV import, ami a hívás tényleges résztvevőit is mutatja.
 - Az admin vezérlőpultnak **nyitva kell lennie** a munkamenet alatt: a rendszer ingyenes Vercel-
   csomagon nem futtat önálló háttérfolyamatot, ezért az új kör felismerése és az értesítések
   kiküldése az admin oldal rendszeres frissítéséhez van kötve (ami amúgy is történik, amíg az
   admin nyitva tartja a vezérlőpultot).
+- A Teams CSV-export formátuma Teams-verziónként/nyelvi beállítástól függően eltérhet — a beolvasó
+  kulcsszavak alapján, rugalmasan keresi a oszlopokat; ha az első próbálkozásra nem sikerül, küldd
+  el a fájl első pár sorát, és pontosítjuk a felismerést.

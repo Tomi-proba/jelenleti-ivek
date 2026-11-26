@@ -9,15 +9,20 @@ datasource db {
 }
 
 model Session {
-  id                String    @id @default(cuid())
-  title             String
-  intervalMinutes   Int       @default(20)
-  totalRounds       Int       @default(6)
-  active            Boolean   @default(false)
-  startedAt         DateTime?
-  lastNotifiedRound Int       @default(0)
-  createdAt         DateTime  @default(now())
-  checkIns          CheckIn[]
+  id                 String    @id @default(cuid())
+  title              String
+  totalRounds        Int       @default(6)
+  intervalMode       String    @default("fixed") // "fixed" | "random"
+  intervalMinutes    Int?      @default(20) // használva, ha intervalMode = "fixed"
+  minIntervalMinutes Int? // használva, ha intervalMode = "random"
+  maxIntervalMinutes Int?
+  roundTimestamps    Json? // kör-indulások előre kiszámolt időpontjai (ISO stringek tömbje), indításkor generálva
+  active             Boolean   @default(false)
+  startedAt          DateTime?
+  lastNotifiedRound  Int       @default(0)
+  createdAt          DateTime  @default(now())
+  checkIns           CheckIn[]
+  teamsAttendances   TeamsAttendance[]
 }
 
 model CheckIn {
@@ -34,10 +39,23 @@ model CheckIn {
   @@unique([sessionId, userId])
 }
 
+model TeamsAttendance {
+  id            String   @id @default(cuid())
+  sessionId     String
+  session       Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  name          String
+  email         String?
+  joinTimeRaw   String?
+  leaveTimeRaw  String?
+  durationRaw   String?
+  createdAt     DateTime @default(now())
+}
+
 model PushSubscription {
   id            String   @id @default(cuid())
   participantId String
   name          String
+  email         String?
   endpoint      String   @unique
   p256dh        String
   auth          String

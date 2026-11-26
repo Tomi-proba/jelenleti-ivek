@@ -2,29 +2,25 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-type ActiveSession = {
+type SessionInfo = {
   id: string;
   title: string;
-  intervalMinutes: number;
   totalRounds: number;
   active: boolean;
-  startedAt: string | null;
-};
+} | null;
 
-type RoundInfo =
-  | { state: "waiting" }
-  | { state: "finished" }
-  | { state: "active"; round: number; msLeft: number };
+type RoundInfo = { state: "waiting" } | { state: "finished" } | { state: "active"; round: number };
 
-function computeRoundInfo(session: ActiveSession | null): RoundInfo {
-  if (!session || !session.startedAt) return { state: "waiting" };
-  const startedMs = new Date(session.startedAt).getTime();
-  const elapsedMin = (Date.now() - startedMs) / 60000;
-  const rawRound = Math.floor(elapsedMin / session.intervalMinutes) + 1;
-  if (rawRound > session.totalRounds) return { state: "finished" };
-  const msIntoRound = (elapsedMin % session.intervalMinutes) * 60000;
-  const msLeft = session.intervalMinutes * 60000 - msIntoRound;
-  return { state: "active", round: rawRound, msLeft };
+function getOrCreateParticipantId(): string {
+  try {
+    const existing = localStorage.getItem("jiv_participant_id");
+    if (existing) return existing;
+    const created = crypto.randomUUID().replace(/-/g, "");
+    localStorage.setItem("jiv_participant_id", created);
+    return created;
+  } catch {
+    return crypto.randomUUID().replace(/-/g, "");
+  }
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
@@ -34,10 +30,10 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
   return Uint8Array.from([...rawData].map((c) => c.charCodeAt(0)));
 }
 
-async function subscribeToPush(name: string): Promise<boolean> {
+async function subscribeToPush(participantId: string, name: string, email: string | null): Promise<void> {
   try {
     const vapidKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-    if (!vapidKey || !("serviceWorker" in navigator) || !("PushManager" in window)) return false;
+    if (!vapidKey || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
     const registration = await navigator.serviceWorker.register("/sw.js");
     await navigator.serviceWorker.ready;
     let subscription = await registration.pushManager.getSubscription();
@@ -50,41 +46,66 @@ async function subscribeToPush(name: string): Promise<boolean> {
     await fetch("/api/push/subscribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, subscription: subscription.toJSON() }),
+      body: JSON.stringify({ participantId, name, email, subscription: subscription.toJSON() }),
     });
-    return true;
   } catch {
-    return false;
+    // értesítés nélkül is működik a lap, csak a háttérbeli felugrás marad ki
   }
 }
 
-export default function AttendeeView({ name }: { name: string }) {
-  const [notifStep, setNotifStep] = useState<"checking" | "ask" | "done">("checking");
-  const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
+export default function AttendeeView() {
+  const [participantId, setParticipantId] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState<string | null>(null);
+  const [nameInput, setNameInput] = useState("");
+  const [emailInput, setEmailInput] = useState("");
+  const [notifStep, setNotifStep] = useState<"pending" | "ask" | "done">("pending");
+
+  const [session, setSession] = useState<SessionInfo>(null);
+  const [roundInfo, setRoundInfo] = useState<RoundInfo>({ state: "waiting" });
   const [rounds, setRounds] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
-    if (typeof Notification === "undefined") {
-      setNotifStep("done");
-      return;
+    setParticipantId(getOrCreateParticipantId());
+    try {
+      setName(localStorage.getItem("jiv_name") ?? "");
+      setEmail(localStorage.getItem("jiv_email"));
+    } catch {
+      // nincs tárolt adat, a névmezővel kérjük el
     }
+  }, []);
+
+  function continueWithTypedInfo() {
+    const trimmedName = nameInput.trim();
+    const trimmedEmail = emailInput.trim();
+    if (!trimmedName || !trimmedEmail) return;
+    try {
+      localStorage.setItem("jiv_name", trimmedName);
+      localStorage.setItem("jiv_email", trimmedEmail);
+    } catch {}
+    setName(trimmedName);
+    setEmail(trimmedEmail);
+  }
+
+  useEffect(() => {
+    if (!name || typeof Notification === "undefined") return;
     if (Notification.permission === "granted") {
-      void subscribeToPush(name).then(() => setNotifStep("done"));
+      void subscribeToPush(participantId ?? "", name, email).then(() => setNotifStep("done"));
     } else if (Notification.permission === "denied") {
       setNotifStep("done");
     } else {
       setNotifStep("ask");
     }
-  }, [name]);
+  }, [name, email, participantId]);
 
   async function enableNotifications() {
     try {
       const result = await Notification.requestPermission();
       if (result === "granted") {
-        await subscribeToPush(name);
+        await subscribeToPush(participantId ?? "", name, email);
       }
     } finally {
       setNotifStep("done");
@@ -95,38 +116,40 @@ export default function AttendeeView({ name }: { name: string }) {
     const res = await fetch("/api/session/active");
     if (!res.ok) return;
     const data = await res.json();
-    setActiveSession(data.session);
+    setSession(data.session);
+    setRoundInfo(data.roundInfo ?? { state: "waiting" });
     setLoaded(true);
   }, []);
 
-  const refreshMyCheckIn = useCallback(async (sessionId: string) => {
-    const res = await fetch(`/api/checkin?sessionId=${encodeURIComponent(sessionId)}`);
-    if (!res.ok) return;
-    const data = await res.json();
-    setRounds((data.checkIn?.rounds as Record<string, string>) ?? {});
-  }, []);
+  const refreshMyCheckIn = useCallback(
+    async (sessionId: string) => {
+      if (!participantId) return;
+      const res = await fetch(`/api/checkin?sessionId=${encodeURIComponent(sessionId)}`, {
+        headers: { "x-participant-id": participantId },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setRounds((data.checkIn?.rounds as Record<string, string>) ?? {});
+    },
+    [participantId]
+  );
 
   useEffect(() => {
+    if (!name) return;
     void refreshSession();
-    const id = setInterval(refreshSession, 10000);
+    const id = setInterval(refreshSession, 8000);
     return () => clearInterval(id);
-  }, [refreshSession]);
+  }, [name, refreshSession]);
 
   useEffect(() => {
-    if (!activeSession) {
+    if (!session || !name) {
       setRounds({});
       return;
     }
-    void refreshMyCheckIn(activeSession.id);
-    const id = setInterval(() => refreshMyCheckIn(activeSession.id), 10000);
+    void refreshMyCheckIn(session.id);
+    const id = setInterval(() => refreshMyCheckIn(session.id), 8000);
     return () => clearInterval(id);
-  }, [activeSession?.id, refreshMyCheckIn]);
-
-  const [, forceTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => forceTick((n) => n + 1), 5000);
-    return () => clearInterval(id);
-  }, []);
+  }, [session?.id, name, refreshMyCheckIn]);
 
   useEffect(() => {
     if (!toast) return;
@@ -134,8 +157,51 @@ export default function AttendeeView({ name }: { name: string }) {
     return () => clearTimeout(id);
   }, [toast]);
 
-  if (notifStep === "checking" || !loaded) {
+  if (!participantId) {
     return <main className="flex min-h-screen items-center justify-center text-slate-500">Betöltés…</main>;
+  }
+
+  if (!name || !email) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+          <h1 className="text-lg font-extrabold text-cyan-800">Élő Jelenléti Ív</h1>
+          <p className="mt-2 text-sm text-slate-500">
+            Add meg a neved és e-mail címed — ez jelenik majd meg a jelenléti íven.
+          </p>
+          <div className="mt-4 flex flex-col gap-3 text-left">
+            <label className="flex flex-col gap-1 text-xs font-semibold text-slate-600">
+              Neved
+              <input
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="Kovács Anna"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"
+                autoFocus
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-semibold text-slate-600">
+              E-mail címed
+              <input
+                type="email"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="kovacs.anna@pelda.hu"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={continueWithTypedInfo}
+            disabled={!nameInput.trim() || !emailInput.trim()}
+            className="mt-4 w-full rounded-lg bg-cyan-700 px-4 py-3 text-base font-bold text-white hover:bg-cyan-800 disabled:opacity-50"
+          >
+            Mehet
+          </button>
+        </div>
+      </main>
+    );
   }
 
   if (notifStep === "ask") {
@@ -146,8 +212,7 @@ export default function AttendeeView({ name }: { name: string }) {
           <h1 className="mt-2 text-lg font-extrabold text-slate-900">Engedélyezd az értesítéseket</h1>
           <p className="mt-2 text-sm text-slate-500">
             Erre azért van szükség, hogy a jelenlét-ellenőrzés felugorjon akkor is, ha épp a Teamsben vagy másik
-            ablakban vagy — nem kell visszaváltanod erre a fülre. Ezt a böngésző mindig egyszer megkérdezi, ez minden
-            weboldalnál így működik.
+            ablakban vagy — nem kell visszaváltanod erre a fülre. Ezt a böngésző mindig egyszer megkérdezi.
           </p>
           <button
             type="button"
@@ -161,16 +226,18 @@ export default function AttendeeView({ name }: { name: string }) {
     );
   }
 
-  const info = computeRoundInfo(activeSession);
+  if (!loaded || notifStep === "pending") {
+    return <main className="flex min-h-screen items-center justify-center text-slate-500">Betöltés…</main>;
+  }
 
   async function checkIn(round: number) {
-    if (!activeSession || submitting) return;
+    if (!session || !participantId || submitting) return;
     setSubmitting(true);
     try {
       const res = await fetch("/api/checkin", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: activeSession.id, round }),
+        headers: { "Content-Type": "application/json", "x-participant-id": participantId },
+        body: JSON.stringify({ sessionId: session.id, round, name, email }),
       });
       if (res.ok) {
         const data = await res.json();
@@ -184,14 +251,14 @@ export default function AttendeeView({ name }: { name: string }) {
     }
   }
 
-  const showModal = info.state === "active" && !rounds[String(info.round)];
+  const showModal = roundInfo.state === "active" && !rounds[String(roundInfo.round)];
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10">
       <div className="mx-auto max-w-xl">
         <h1 className="text-lg font-extrabold text-cyan-800">Élő Jelenléti Ív</h1>
 
-        {!activeSession ? (
+        {!session ? (
           <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
             <span className="inline-flex rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-700">
               ⏳ Várakozás
@@ -203,32 +270,34 @@ export default function AttendeeView({ name }: { name: string }) {
           </div>
         ) : (
           <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-            <p className="text-sm text-slate-500">{activeSession.title}</p>
+            <p className="text-sm text-slate-500">{session.title}</p>
             <h2 className="mt-1 text-xl font-extrabold text-slate-900">Szia, {name}!</h2>
 
-            {info.state === "finished" ? (
+            {roundInfo.state === "waiting" && (
+              <span className="mt-4 inline-flex rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-700">
+                ⏳ Várakozás
+              </span>
+            )}
+            {roundInfo.state === "finished" && (
               <>
                 <span className="mt-4 inline-flex rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">
                   ✓ Befejeződött
                 </span>
                 <p className="mt-2 text-sm text-slate-500">Köszönjük, ennyi volt a mai jelenlét-ellenőrzés.</p>
               </>
-            ) : info.state === "active" ? (
-              <>
-                <span className="mt-4 inline-flex rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-700">
-                  ● Élő — {info.round}. kör
-                </span>
-                <p className="mt-2 text-sm text-slate-500">
-                  Következő ellenőrzés kb. <span className="font-mono">{Math.ceil(info.msLeft / 60000)}</span> perc múlva.
-                </p>
-              </>
-            ) : null}
+            )}
+            {roundInfo.state === "active" && (
+              <span className="mt-4 inline-flex rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-700">
+                ● Élő
+              </span>
+            )}
 
             <div className="mt-5 flex flex-wrap justify-center gap-2">
-              {Array.from({ length: activeSession.totalRounds }, (_, i) => i + 1).map((r) => {
+              {Array.from({ length: session.totalRounds }, (_, i) => i + 1).map((r) => {
                 const answered = Boolean(rounds[String(r)]);
-                const isCurrent = info.state === "active" && info.round === r;
-                const missed = !answered && !isCurrent && (info.state === "finished" || (info.state === "active" && r < info.round));
+                const isCurrent = roundInfo.state === "active" && roundInfo.round === r;
+                const missed =
+                  !answered && !isCurrent && (roundInfo.state === "finished" || (roundInfo.state === "active" && r < roundInfo.round));
                 const cls = answered
                   ? "border-emerald-500 bg-emerald-50 text-emerald-700"
                   : isCurrent
@@ -247,16 +316,16 @@ export default function AttendeeView({ name }: { name: string }) {
         )}
       </div>
 
-      {showModal && info.state === "active" && (
+      {showModal && roundInfo.state === "active" && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-5">
           <div className="w-full max-w-sm rounded-2xl bg-white p-8 text-center shadow-2xl">
             <div className="text-4xl">⏰</div>
             <h2 className="mt-2 text-lg font-extrabold text-slate-900">Jelenlét-ellenőrzés</h2>
-            <p className="mt-2 text-sm text-slate-500">{info.round}. kör — kattints, és jelezd, hogy itt vagy.</p>
+            <p className="mt-2 text-sm text-slate-500">Kattints, és jelezd, hogy itt vagy.</p>
             <button
               type="button"
               disabled={submitting}
-              onClick={() => void checkIn(info.round)}
+              onClick={() => void checkIn(roundInfo.round)}
               className="mt-6 w-full rounded-lg bg-cyan-700 px-4 py-3 text-base font-bold text-white hover:bg-cyan-800 disabled:opacity-50"
             >
               Itt vagyok ✓

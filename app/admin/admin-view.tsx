@@ -1,12 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { computeRoundInfo } from "@/lib/round-schedule";
 
 type Session = {
   id: string;
   title: string;
-  intervalMinutes: number;
   totalRounds: number;
+  intervalMode: "fixed" | "random";
+  intervalMinutes: number | null;
+  minIntervalMinutes: number | null;
+  maxIntervalMinutes: number | null;
+  roundTimestamps: string[] | null;
   active: boolean;
   startedAt: string | null;
   createdAt: string;
@@ -24,9 +29,14 @@ export default function AdminView() {
   const [checkIns, setCheckIns] = useState<CheckIn[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [title, setTitle] = useState("");
-  const [interval_, setInterval_] = useState(20);
+  const [mode, setMode] = useState<"fixed" | "random">("fixed");
+  const [fixedMinutes, setFixedMinutes] = useState(20);
+  const [minMinutes, setMinMinutes] = useState(10);
+  const [maxMinutes, setMaxMinutes] = useState(30);
   const [rounds, setRounds] = useState(6);
   const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const refreshSessions = useCallback(async () => {
     const res = await fetch("/api/admin/sessions");
@@ -41,6 +51,12 @@ export default function AdminView() {
     const id = setInterval(refreshSessions, 8000);
     return () => clearInterval(id);
   }, [refreshSessions]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(id);
+  }, [toast]);
 
   const active = sessions.find((s) => s.active) ?? null;
 
@@ -65,10 +81,20 @@ export default function AdminView() {
     if (!title.trim()) return;
     setBusy(true);
     try {
+      const body =
+        mode === "fixed"
+          ? { title: title.trim(), totalRounds: rounds, intervalMode: "fixed", intervalMinutes: fixedMinutes }
+          : {
+              title: title.trim(),
+              totalRounds: rounds,
+              intervalMode: "random",
+              minIntervalMinutes: minMinutes,
+              maxIntervalMinutes: maxMinutes,
+            };
       const res = await fetch("/api/admin/sessions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: title.trim(), intervalMinutes: interval_, totalRounds: rounds }),
+        body: JSON.stringify(body),
       });
       if (res.ok) {
         setTitle("");
@@ -89,6 +115,22 @@ export default function AdminView() {
     }
   }
 
+  async function uploadTeamsCsv(sessionId: string, file: File) {
+    const csvText = await file.text();
+    const res = await fetch(`/api/admin/sessions/${sessionId}/teams-attendance`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ csvText }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      setToast(`Teams jelenléti lista importálva: ${data.imported} résztvevő.`);
+    } else {
+      setToast(data.error ?? "Nem sikerült beolvasni a Teams-exportot.");
+    }
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
   if (!loaded) {
     return <main className="flex min-h-screen items-center justify-center text-slate-500">Betöltés…</main>;
   }
@@ -97,6 +139,7 @@ export default function AdminView() {
   const roundCounts = Array.from({ length: totalRoundsForActive }, (_, i) =>
     checkIns.filter((c) => c.rounds[String(i + 1)]).length
   );
+  const currentRoundInfo = active ? computeRoundInfo(active.roundTimestamps) : { state: "waiting" as const };
 
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-10">
@@ -111,28 +154,66 @@ export default function AdminView() {
             <h2 className="text-base font-extrabold text-slate-900">Munkamenet beállítása</h2>
             <p className="mt-1 text-sm text-slate-500">
               Állítsd be az időzítést, majd indítsd el — ettől kezdve minden bejelentkezett résztvevőnél felugrik a
-              jelenlét-ellenőrzés.
+              jelenlét-ellenőrzés. A résztvevők nem látják, milyen gyakran jön az ellenőrzés.
             </p>
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <label className="col-span-2 flex flex-col gap-1 text-sm font-semibold text-slate-600">
-                Előadás / webinárium neve
-                <input
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="pl. Adatbázisok webinárium"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"
-                />
+
+            <label className="mt-4 flex flex-col gap-1 text-sm font-semibold text-slate-600">
+              Előadás / webinárium neve
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="pl. Adatbázisok webinárium"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"
+              />
+            </label>
+
+            <div className="mt-4 flex gap-4 text-sm font-semibold text-slate-600">
+              <label className="flex items-center gap-2">
+                <input type="radio" checked={mode === "fixed"} onChange={() => setMode("fixed")} />
+                Fix időköz
               </label>
-              <label className="flex flex-col gap-1 text-sm font-semibold text-slate-600">
-                Gyakoriság (perc)
-                <input
-                  type="number"
-                  min={1}
-                  value={interval_}
-                  onChange={(e) => setInterval_(Number(e.target.value) || 1)}
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"
-                />
+              <label className="flex items-center gap-2">
+                <input type="radio" checked={mode === "random"} onChange={() => setMode("random")} />
+                Véletlenszerű időköz
               </label>
+            </div>
+
+            <div className="mt-3 grid gap-4 sm:grid-cols-2">
+              {mode === "fixed" ? (
+                <label className="flex flex-col gap-1 text-sm font-semibold text-slate-600">
+                  Gyakoriság (perc)
+                  <input
+                    type="number"
+                    min={1}
+                    value={fixedMinutes}
+                    onChange={(e) => setFixedMinutes(Number(e.target.value) || 1)}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"
+                  />
+                </label>
+              ) : (
+                <>
+                  <label className="flex flex-col gap-1 text-sm font-semibold text-slate-600">
+                    Min. perc
+                    <input
+                      type="number"
+                      min={1}
+                      value={minMinutes}
+                      onChange={(e) => setMinMinutes(Number(e.target.value) || 1)}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-sm font-semibold text-slate-600">
+                    Max. perc
+                    <input
+                      type="number"
+                      min={1}
+                      value={maxMinutes}
+                      onChange={(e) => setMaxMinutes(Number(e.target.value) || 1)}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900"
+                    />
+                  </label>
+                </>
+              )}
               <label className="flex flex-col gap-1 text-sm font-semibold text-slate-600">
                 Körök száma
                 <input
@@ -144,6 +225,7 @@ export default function AdminView() {
                 />
               </label>
             </div>
+
             <button
               type="button"
               disabled={busy || !title.trim()}
@@ -161,7 +243,10 @@ export default function AdminView() {
             </div>
             <p className="mt-1 text-xs text-slate-500">
               Indítva: {active.startedAt ? new Date(active.startedAt).toLocaleTimeString("hu-HU") : "—"} —{" "}
-              {active.intervalMinutes} percenként, {active.totalRounds} kör.
+              {active.intervalMode === "fixed"
+                ? `${active.intervalMinutes} percenként`
+                : `${active.minIntervalMinutes}–${active.maxIntervalMinutes} perc közötti véletlenszerű időköz`}
+              , {active.totalRounds} kör.
             </p>
 
             <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -174,8 +259,14 @@ export default function AdminView() {
                 <div className="font-mono text-xl font-bold text-slate-900">{active.totalRounds}</div>
               </div>
               <div className="rounded-xl border border-slate-200 p-3">
-                <div className="text-[11px] font-bold uppercase text-slate-400">Gyakoriság</div>
-                <div className="font-mono text-xl font-bold text-slate-900">{active.intervalMinutes} perc</div>
+                <div className="text-[11px] font-bold uppercase text-slate-400">Jelenlegi állapot</div>
+                <div className="font-mono text-sm font-bold text-slate-900">
+                  {currentRoundInfo.state === "active"
+                    ? `${currentRoundInfo.round}. kör`
+                    : currentRoundInfo.state === "finished"
+                      ? "Befejeződött"
+                      : "Várakozás"}
+                </div>
               </div>
             </div>
 
@@ -221,7 +312,7 @@ export default function AdminView() {
               </table>
             </div>
 
-            <div className="mt-5 flex flex-wrap gap-3">
+            <div className="mt-5 flex flex-wrap items-center gap-3">
               <a
                 href={`/api/admin/sessions/${active.id}/export`}
                 className="rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white hover:bg-cyan-800"
@@ -236,7 +327,24 @@ export default function AdminView() {
               >
                 Munkamenet leállítása
               </button>
+              <label className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-bold text-slate-600 hover:bg-slate-50 cursor-pointer">
+                ⬆ Teams jelenléti lista feltöltése (CSV)
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void uploadTeamsCsv(active.id, file);
+                  }}
+                />
+              </label>
             </div>
+            <p className="mt-2 text-xs text-slate-400">
+              A Teams hívás résztvevői panelén a "⋯" menüben van a "Jelenléti lista letöltése" gomb — az onnan kapott
+              CSV-t töltsd fel ide, és az export a valódi Teams-belépési idővel is kiegészül.
+            </p>
           </div>
         )}
 
@@ -260,6 +368,12 @@ export default function AdminView() {
           </div>
         )}
       </div>
+
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-xl">
+          {toast}
+        </div>
+      )}
     </main>
   );
 }

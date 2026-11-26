@@ -1,13 +1,12 @@
-import { redirect } from "next/navigation";
-import { auth } from "@/auth";
+import { isAdminRequest } from "@/lib/require-admin";
 import AdminView from "./admin-view";
+import AdminLoginForm from "./admin-login-form";
 
 export const instant = false;
 
 export default async function AdminPage() {
-  const session = await auth();
-  if (!session?.user) redirect("/bejelentkezes");
-  if (!session.user.isAdmin) redirect("/");
+  const ok = await isAdminRequest();
+  if (!ok) return <AdminLoginForm />;
 
   return <AdminView />;
 }

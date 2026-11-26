@@ -14,6 +14,9 @@ self.addEventListener("push", (event) => {
     data: {
       sessionId: data.sessionId,
       round: data.round,
+      participantId: data.participantId,
+      name: data.name,
+      email: data.email,
     },
     actions: [{ action: "checkin", title: "Itt vagyok ✓" }],
   };
@@ -22,16 +25,16 @@ self.addEventListener("push", (event) => {
 });
 
 self.addEventListener("notificationclick", (event) => {
-  const { sessionId, round } = event.notification.data || {};
+  const { sessionId, round, participantId, name, email } = event.notification.data || {};
   event.notification.close();
 
-  if (event.action === "checkin" && sessionId && round) {
+  if (event.action === "checkin" && sessionId && round && participantId && name) {
     event.waitUntil(
       fetch("/api/checkin", {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, round }),
+        headers: { "Content-Type": "application/json", "x-participant-id": participantId },
+        body: JSON.stringify({ sessionId, round, name, email: email ?? null }),
       }).then(() =>
         self.registration.showNotification("Rögzítve", {
           body: "Jelenlét rögzítve — jó munkát!",
