@@ -27,12 +27,37 @@ function computeRoundInfo(session: ActiveSession | null): RoundInfo {
   return { state: "active", round: rawRound, msLeft };
 }
 
-export default function AttendeeView({ name }: { name: string }) {
+function getOrCreateParticipantId(): string {
+  try {
+    const existing = localStorage.getItem("jiv_participant_id");
+    if (existing) return existing;
+    const created = crypto.randomUUID().replace(/-/g, "");
+    localStorage.setItem("jiv_participant_id", created);
+    return created;
+  } catch {
+    // localStorage unavailable (private mode stb.) — generálunk egyet a memóriában a session idejére.
+    return crypto.randomUUID().replace(/-/g, "");
+  }
+}
+
+export default function AttendeeView() {
+  const [participantId, setParticipantId] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [nameInput, setNameInput] = useState("");
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
   const [rounds, setRounds] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    setParticipantId(getOrCreateParticipantId());
+    try {
+      setName(localStorage.getItem("jiv_name") ?? "");
+    } catch {
+      // nincs tárolt név, a felugró névmezővel kérjük el
+    }
+  }, []);
 
   const refreshSession = useCallback(async () => {
     const res = await fetch("/api/session/active");
@@ -42,12 +67,18 @@ export default function AttendeeView({ name }: { name: string }) {
     setLoaded(true);
   }, []);
 
-  const refreshMyCheckIn = useCallback(async (sessionId: string) => {
-    const res = await fetch(`/api/checkin?sessionId=${encodeURIComponent(sessionId)}`);
-    if (!res.ok) return;
-    const data = await res.json();
-    setRounds((data.checkIn?.rounds as Record<string, string>) ?? {});
-  }, []);
+  const refreshMyCheckIn = useCallback(
+    async (sessionId: string) => {
+      if (!participantId) return;
+      const res = await fetch(`/api/checkin?sessionId=${encodeURIComponent(sessionId)}`, {
+        headers: { "x-participant-id": participantId },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      setRounds((data.checkIn?.rounds as Record<string, string>) ?? {});
+    },
+    [participantId]
+  );
 
   useEffect(() => {
     void refreshSession();
@@ -56,14 +87,14 @@ export default function AttendeeView({ name }: { name: string }) {
   }, [refreshSession]);
 
   useEffect(() => {
-    if (!activeSession) {
+    if (!activeSession || !name) {
       setRounds({});
       return;
     }
     void refreshMyCheckIn(activeSession.id);
     const id = setInterval(() => refreshMyCheckIn(activeSession.id), 10000);
     return () => clearInterval(id);
-  }, [activeSession?.id, refreshMyCheckIn]);
+  }, [activeSession?.id, name, refreshMyCheckIn]);
 
   const [, forceTick] = useState(0);
   useEffect(() => {
@@ -77,20 +108,58 @@ export default function AttendeeView({ name }: { name: string }) {
     return () => clearTimeout(id);
   }, [toast]);
 
-  if (!loaded) {
+  if (!loaded || !participantId) {
     return <main className="flex min-h-screen items-center justify-center text-slate-500">Betöltés…</main>;
+  }
+
+  function saveName() {
+    const trimmed = nameInput.trim();
+    if (!trimmed) return;
+    try {
+      localStorage.setItem("jiv_name", trimmed);
+    } catch {
+      // nincs localStorage — a név csak ennek a böngészőlapnak a bezárásáig marad meg
+    }
+    setName(trimmed);
+  }
+
+  if (!name) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+          <h1 className="text-lg font-extrabold text-cyan-800">Élő Jelenléti Ív</h1>
+          <p className="mt-2 text-sm text-slate-500">Add meg a neved — ez jelenik majd meg a jelenléti íven.</p>
+          <input
+            value={nameInput}
+            onChange={(e) => setNameInput(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && saveName()}
+            placeholder="Kovács Anna"
+            className="mt-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            autoFocus
+          />
+          <button
+            type="button"
+            onClick={saveName}
+            disabled={!nameInput.trim()}
+            className="mt-4 w-full rounded-lg bg-cyan-700 px-4 py-3 text-base font-bold text-white hover:bg-cyan-800 disabled:opacity-50"
+          >
+            Mehet
+          </button>
+        </div>
+      </main>
+    );
   }
 
   const info = computeRoundInfo(activeSession);
 
   async function checkIn(round: number) {
-    if (!activeSession || submitting) return;
+    if (!activeSession || !participantId || submitting) return;
     setSubmitting(true);
     try {
       const res = await fetch("/api/checkin", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: activeSession.id, round }),
+        headers: { "Content-Type": "application/json", "x-participant-id": participantId },
+        body: JSON.stringify({ sessionId: activeSession.id, round, name }),
       });
       if (res.ok) {
         const data = await res.json();
